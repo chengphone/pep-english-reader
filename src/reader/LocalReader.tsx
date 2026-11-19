@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { List, Pause, Play, X } from 'lucide-react'
 import BookToc from './BookToc'
 import BookmarksDialog from './BookmarksDialog'
@@ -59,6 +59,7 @@ function downloadJson(name: string, value: unknown) {
 
 export default function LocalReader({ book, pageIndex, imageSrc, selected, translation, translating, translationMessage, repeat, speed, playback, onPage, onRepeat, onSpeed, onBack, onDictation, onSaveTranslation, onSaveItems }: Props) {
   const fullscreen = useReadingFullscreen(), stage = useRef<HTMLDivElement>(null), scroll = useRef<HTMLDivElement>(null)
+  const swipeOrigin = useRef<{ pointerId: number; x: number; y: number } | null>(null)
   const wide = () => typeof window !== 'undefined' && window.matchMedia('(min-width: 1181px)').matches
   const narrow = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 1180px)').matches
   // 宽屏默认展开目录和学习面板；平板和手机上两者都是覆盖式抽屉，先收起。
@@ -119,6 +120,7 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
   }, [book.id, book.manifest.pages, learning.words, pageIndex, profile])
   const focusRect = focusMode && !hotspotEditing ? selected?.rects[0] ?? null : null
   const surfacePage = page && hotspotEditing ? { ...page, items: draftItems } : page
+  const swipeEnabled = Boolean(book.remote) && zoom <= 1 && !focusRect && !hotspotEditing && !editing && !video
 
   useStudyTimer(book.id, pageIndex, profile)
   useEffect(() => { recordPageVisit(book.id, pageIndex) }, [book.id, pageIndex])
@@ -249,6 +251,32 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
     const index = pointIndex < 0 ? (direction > 0 ? 0 : sortedItems.length - 1) : Math.max(0, Math.min(sortedItems.length - 1, pointIndex + direction))
     const next = sortedItems[index]
     if (next && next.id !== selected?.id) playItem(next)
+  }
+  function beginPageSwipe(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.pointerType !== 'touch') return
+    if (!swipeEnabled || !event.isPrimary) {
+      swipeOrigin.current = null
+      return
+    }
+    const target = event.target
+    if (target instanceof Element && target.closest('.reading-page-arrow, .hotspot-draw-layer, button:not(.reading-region), a, input, textarea, select, [contenteditable="true"]')) {
+      swipeOrigin.current = null
+      return
+    }
+    swipeOrigin.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
+  }
+  function finishPageSwipe(event: ReactPointerEvent<HTMLDivElement>) {
+    const start = swipeOrigin.current
+    swipeOrigin.current = null
+    if (!start || !swipeEnabled || event.pointerId !== start.pointerId) return
+    const deltaX = event.clientX - start.x
+    const deltaY = event.clientY - start.y
+    if (Math.abs(deltaX) < 52 || Math.abs(deltaX) < Math.abs(deltaY) * 1.3 || Math.abs(deltaY) > 96) return
+    if (deltaX > 0 && pageIndex > 0) onPage(pageIndex - 1)
+    else if (deltaX < 0 && pageIndex < count - 1) onPage(pageIndex + 1)
+  }
+  function cancelPageSwipe() {
+    swipeOrigin.current = null
   }
   function toggleToc() {
     const next = !tocOpen
@@ -489,7 +517,14 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
         </aside>)}
       <div className="reading-stage" ref={stage}>
         <span className="sr-only" aria-live="polite">第 {pageNumber} 页，共 {count} 页</span>
-        <div className="reading-scroll" ref={scroll}>
+        <div
+          className="reading-scroll"
+          ref={scroll}
+          style={swipeEnabled ? { touchAction: 'pan-y pinch-zoom' } : undefined}
+          onPointerDown={beginPageSwipe}
+          onPointerUp={finishPageSwipe}
+          onPointerCancel={cancelPageSwipe}
+        >
           <div className="reading-scroll-content">{surfacePage ? <ReaderPageSurface
             source={book.assets['source.pdf']}
             imageSrc={imageSrc}
