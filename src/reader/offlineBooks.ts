@@ -85,16 +85,31 @@ export function collectBookUrls(book: LocalBook) {
 
 const CACHE_REQUEST_TIMEOUT_MS = 20_000
 
-async function fetchForCache(url: string, signal?: AbortSignal) {
+async function fetchForCache(cache: Cache, url: string, signal?: AbortSignal) {
+  // 正文在超时仍生效时写入缓存。如果只等响应头就返回，服务器发完响应头后
+  // 中断正文时 cache.put 会一直挂起，20 秒超时形同虚设。
+  let storeError: unknown
+  const store = async (response: Response) => {
+    if (!response.ok && response.type !== 'opaque') return response
+    try {
+      await cache.put(url, response.clone())
+    } catch (error) {
+      storeError = error
+      throw error
+    }
+    return response
+  }
   try {
-    return await fetchWithTimeout(url, { mode: 'cors', cache: 'reload', signal }, response => response, CACHE_REQUEST_TIMEOUT_MS)
+    return await fetchWithTimeout(url, { mode: 'cors', cache: 'reload', signal }, store, CACHE_REQUEST_TIMEOUT_MS)
   } catch (error) {
     const aborted = signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')
     const timedOut = error instanceof Error && error.message.includes('网络请求超时')
-    if (aborted || timedOut) throw error
+    // 响应已经拿到了，只是写缓存失败（例如配额不足）；换成 no-cors 重下
+    // 同一个文件没有意义，只会浪费一次完整请求。
+    if (aborted || timedOut || storeError) throw error
     // 跨域媒体如果没有 CORS 头，仍然可以用 no-cors 存成 opaque 响应，
     // <img>/<audio> 读取时不需要应用层访问响应正文。
-    return fetchWithTimeout(url, { mode: 'no-cors', cache: 'reload', signal }, response => response, CACHE_REQUEST_TIMEOUT_MS)
+    return fetchWithTimeout(url, { mode: 'no-cors', cache: 'reload', signal }, store, CACHE_REQUEST_TIMEOUT_MS)
   }
 }
 
@@ -134,9 +149,9 @@ export async function cacheBook(
         bytes += Number(cached.headers.get('content-length')) || 0
       } else {
         try {
-          const response = await fetchForCache(url, signal)
+          // 缓存写入在 fetchForCache 内完成，正文读取同样受请求超时约束。
+          const response = await fetchForCache(cache, url, signal)
           if (!response.ok && response.type !== 'opaque') throw new Error(String(response.status))
-          await cache.put(url, response.clone())
           bytes += Number(response.headers.get('content-length')) || 0
           cachedUrls.push(url)
         } catch (error) {

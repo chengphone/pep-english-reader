@@ -1,7 +1,7 @@
 import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate'
 import generator from '../tools/build_word_audio.py?raw'
 
-export type WordAudio = { key: string; text: string; blob: Blob; voice: string; updatedAt: number; hostedFile?: string; baseHostedFile?: string | null }
+export type WordAudio = { key: string; text: string; blob: Blob; voice: string; updatedAt: number; hostedFile?: string }
 export { audioKey } from './audioKey'
 import { audioKey } from './audioKey'
 const MAX_FILE = 10 * 1024 * 1024
@@ -178,12 +178,14 @@ export async function importWordAudio(files: File[], texts: string[]) {
   }
   if (!candidates.size) throw new Error('没有匹配到当前范围内的词条。散装音频请命名为 apple.mp3，或使用生成的 ZIP。')
   const records: WordAudio[] = []
-  const observed=await loadHostedManifest().catch(()=>undefined)
+  // 导入的是本机文件，不需要先读取在线音频目录。网络卡住时那次请求会等满
+  // 15 秒超时，离线导入看起来像卡死；目录里是否已有网站原音由 readWordAudios
+  // 读取缓存记录时判断，这里不依赖在线状态。
   // Validate every file before the transaction so a bad import never partially replaces good audio.
   for (const [key, item] of candidates) {
     const blob = new Blob([new Uint8Array(item.bytes)], { type: audioMime(item.bytes) })
     await verifyAudio(blob)
-    records.push({ key, text: item.text, blob, voice: item.voice, updatedAt: Date.now(),...(observed?{baseHostedFile:observed.get(key)?.file??null}:{}) })
+    records.push({ key, text: item.text, blob, voice: item.voice, updatedAt: Date.now() })
   }
   await saveAudios(records)
   window.dispatchEvent(new Event('pep-materials-changed'))

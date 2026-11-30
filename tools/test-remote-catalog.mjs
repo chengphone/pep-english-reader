@@ -169,6 +169,31 @@ test('non-string display fields are dropped from remote items and pages', async 
   assert.equal(numbered.manifest.pages[0].printedPage, 42)
 })
 
+test('a locally edited translation survives reload for remote books', async () => {
+  installBase()
+  globalThis.fetch = async () => jsonResponse({
+    schemaVersion: 1,
+    bookId: 'demo',
+    title: 'Demo',
+    publisherId: 'test',
+    pages: [{
+      page: 1,
+      image: 'page.jpg',
+      items: [
+        { id: 'edited', text: 'apple', rects: [], translation: '清单释义' },
+        { id: 'manifest-only', text: 'pear', rects: [], translation: '清单梨' },
+      ],
+    }],
+  })
+  assert.equal(writeRemoteTranslation('demo', 'edited', '老师修改的释义'), true)
+  const book = await loadRemoteBook({ id: 'demo', title: 'Demo', manifest: 'https://example.test/book.json' })
+  const byId = new Map(book.manifest.pages[0].items.map(item => [item.id, item.translation]))
+  // 保存翻译的提示承诺“已保存在本机浏览器”，刷新后必须仍然生效。
+  assert.equal(byId.get('edited'), '老师修改的释义')
+  // 没有本机覆盖时继续使用清单释义。
+  assert.equal(byId.get('manifest-only'), '清单梨')
+})
+
 test('a failed default catalog reports an error instead of pretending the library is empty', async () => {
   installBase()
   globalThis.fetch = async () => { throw new TypeError('Failed to fetch') }
@@ -266,6 +291,25 @@ test('remote storage writes report when localStorage rejects them', () => {
   }
   assert.equal(writeRemoteTranslation('book', 'item2', '翻译'), false)
   assert.equal(writeRemotePageItems('book', 2, []), false)
+})
+
+test('translation keys keep ids containing colons apart', () => {
+  const store = installBase()
+  // 直接拼接 id 时这两个组合都是 "a:b:c"；编码后必须落成不同的键。
+  assert.equal(writeRemoteTranslation('a:b', 'c', '第一本'), true)
+  assert.equal(writeRemoteTranslation('a', 'b:c', '第二本'), true)
+  assert.equal(readRemoteTranslation('a:b', 'c'), '第一本')
+  assert.equal(readRemoteTranslation('a', 'b:c'), '第二本')
+  // 清单里的 id 可以是任意字符串；孤立代理项不能让编码键抛错。
+  assert.equal(writeRemoteTranslation('book', '\ud800', '代理项'), true)
+  assert.equal(readRemoteTranslation('book', '\ud800'), '代理项')
+  // 旧版本保存的原始拼接键仍然读得到。
+  store.set('pep:remote-translation:old:item', '旧翻译')
+  assert.equal(readRemoteTranslation('old', 'item'), '旧翻译')
+  // 清空时连旧键一起删除，刷新后不能复活。
+  assert.equal(writeRemoteTranslation('old', 'item', '   '), true)
+  assert.equal(readRemoteTranslation('old', 'item'), undefined)
+  assert.equal(store.has('pep:remote-translation:old:item'), false)
 })
 
 after(() => {

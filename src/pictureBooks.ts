@@ -76,8 +76,11 @@ function isObject(value: unknown): value is Record<string, any> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 function isRect(value: unknown): value is [number, number, number, number] {
-  return Array.isArray(value) && value.length === 4 && value.every(number => typeof number === 'number' && Number.isFinite(number)) &&
-    value[0] >= 0 && value[1] >= 0 && value[2] <= 1 && value[3] <= 1 && value[2] > value[0] && value[3] > value[1]
+  if (!Array.isArray(value) || value.length !== 4 || !value.every(number => typeof number === 'number' && Number.isFinite(number))) return false
+  const [x, y, width, height] = value
+  // 绘本热区是 [x, y, 宽, 高]，与教材热区的 [left, top, right, bottom] 不同；
+  // 渲染和放大滚动都按宽高使用。宽度/高度必须为正，整块区域落在跨页内。
+  return x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1.000001 && y + height <= 1.000001
 }
 function cleanText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
@@ -268,26 +271,42 @@ export async function loadPictureCatalog(): Promise<PictureCatalogEntry[]> {
   return (await loadPictureCatalogDetailed()).entries
 }
 
+// 冲突时生成消歧 id。生成结果要同时避开已经用掉的 id 和清单里本来就有的
+// id，否则“a、a、a-2”会把后面合法的 a-2 改成 a-2-2。显式 id 的首次出现
+// 保留原名，自动补的 id 则完全不能占用清单中的 id。
+function uniqueSentenceId(base: string, used: Set<string>, reserved: Set<string>, keepBase: boolean) {
+  if (!used.has(base) && (keepBase || !reserved.has(base))) return base
+  let suffix = 2
+  while (used.has(`${base}-${suffix}`) || reserved.has(`${base}-${suffix}`)) suffix++
+  return `${base}-${suffix}`
+}
+
 export function normalizePictureManifest(value: unknown, base: URL): PictureBookManifest | undefined {
   if (!isObject(value) || !Array.isArray(value.pages) || !value.pages.length) return undefined
   const pages: PicturePage[] = []
+  // 句子的录音按 bookId + 句子 id 保存，整本书必须唯一；同一页重复会让第二个
+  // 句子永远选不中、React key 冲突，跨页重复会让两页共用同一份录音。
+  // 先收集清单里所有显式 id，补后缀时避开它们，避免把合法 id 误改名。
+  const reservedSentenceIds = new Set<string>()
+  for (const row of value.pages) {
+    if (!isObject(row) || !safeUrl(row.image, base)) continue
+    for (const sentence of Array.isArray(row.sentences) ? row.sentences : []) {
+      if (!isObject(sentence) || typeof sentence.text !== 'string' || !sentence.text.trim()) continue
+      const id = cleanText(sentence.id)
+      if (id) reservedSentenceIds.add(id)
+    }
+  }
+  const seenSentenceIds = new Set<string>()
   for (const [index, row] of value.pages.entries()) {
     if (!isObject(row)) continue
     const image = safeUrl(row.image, base)
     if (!image) continue
     const sentences: PictureSentence[] = []
-    // 选中的句子按 id 在本页查找；同一页出现重复 id 时第二个句子永远选不中，
-    // React 列表 key 也会冲突，所以给重复项补后缀保持页内唯一。
-    const seenSentenceIds = new Set<string>()
     for (const sentence of Array.isArray(row.sentences) ? row.sentences : []) {
       if (!isObject(sentence) || typeof sentence.text !== 'string' || !sentence.text.trim()) continue
       const rects = Array.isArray(sentence.rects) ? sentence.rects.filter(isRect) : []
-      let id = cleanText(sentence.id) || `p${index}-s${sentences.length + 1}`
-      if (seenSentenceIds.has(id)) {
-        let suffix = 2
-        while (seenSentenceIds.has(`${id}-${suffix}`)) suffix++
-        id = `${id}-${suffix}`
-      }
+      const explicitId = cleanText(sentence.id)
+      const id = uniqueSentenceId(explicitId || `p${index}-s${sentences.length + 1}`, seenSentenceIds, reservedSentenceIds, Boolean(explicitId))
       seenSentenceIds.add(id)
       sentences.push({
         id,

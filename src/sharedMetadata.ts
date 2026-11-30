@@ -1,11 +1,17 @@
-import { normalizeUnitWordIds } from './vocabularyWords'
-import { validVocabularyUnit } from './libraryValidation'
+import { normalizeUnitWordIds } from './vocabularyWords.ts'
+import { validVocabularyUnit } from './libraryValidation.ts'
 import type { VocabularyUnit } from './vocabularyExtraction'
 export type AudioReceipt={digest:string;updatedAt:number;file:string}
 export type SharedMetadata={baseline:VocabularyUnit[];pendingRevision:number;audioReceipts:Record<string,AudioReceipt>}
 const empty=():SharedMetadata=>({baseline:[],pendingRevision:0,audioReceipts:{}})
 const validReceipt=(value:unknown):value is AudioReceipt=>!!value&&typeof value==='object'&&typeof (value as AudioReceipt).digest==='string'&&/^[a-f0-9]{64}$/i.test((value as AudioReceipt).digest)&&Number.isSafeInteger((value as AudioReceipt).updatedAt)&&(value as AudioReceipt).updatedAt>=0&&typeof (value as AudioReceipt).file==='string'&&/^audio\/library\/[a-f0-9]{64}\.(mp3|wav|m4a|ogg)$/i.test((value as AudioReceipt).file)
-function normalize(value:any):SharedMetadata{const audioReceipts:Record<string,AudioReceipt>={};for(const [key,receipt] of Object.entries(value.audioReceipts))if(validReceipt(receipt))audioReceipts[key]=receipt;return {baseline:value.baseline.map(normalizeUnitWordIds).filter(validVocabularyUnit),pendingRevision:value.pendingRevision,audioReceipts}}
+function normalize(value:any):SharedMetadata{
+ // 用 fromEntries 而不是逐项赋值：存储里的 "__proto__" 键如果走普通对象的
+ // setter，会改写整个 audioReceipts 的原型，收据本身反而读不到。fromEntries
+ // 只创建自有属性，坏键最多是一条普通记录。
+ const audioReceipts:Record<string,AudioReceipt>=Object.fromEntries(Object.entries(value.audioReceipts).filter((entry):entry is [string,AudioReceipt]=>validReceipt(entry[1])))
+ return {baseline:value.baseline.map(normalizeUnitWordIds).filter(validVocabularyUnit),pendingRevision:value.pendingRevision,audioReceipts}
+}
 function migrateLegacy(){
  const result=empty()
  try{const legacy=JSON.parse(localStorage.getItem('pep-shared-vocabulary-baseline-v2')??'[]');if(Array.isArray(legacy))result.baseline=legacy.map(normalizeUnitWordIds).filter(validVocabularyUnit);const pending=Number(localStorage.getItem('pep-shared-pending-revision'));if(Number.isFinite(pending)&&pending>=0)result.pendingRevision=pending}catch{/* A corrupt or unavailable legacy cache must not block the library. */}

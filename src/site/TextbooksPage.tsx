@@ -82,7 +82,8 @@ export default function TextbooksPage({
       {onRetryCatalog && <button type="button" onClick={onRetryCatalog}>重新读取</button>}
     </div>}
 
-    {needle && total === 0 && <div className="page-empty">
+    {/* 待上线课本也算搜索结果：只命中待上线书目时不能同时显示“没有找到课本”和它的卡片。 */}
+    {needle && total === 0 && visiblePending.length === 0 && <div className="page-empty">
       <Filter size={22}/>
       <strong>没有找到课本</strong>
       <span>换一个书名、系列或年级试试。</span>

@@ -113,6 +113,8 @@ export default function PictureReader({
   const audioRef = useRef<HTMLAudioElement>(null)
   const sentenceStopRef = useRef<{ end: number; id: string } | null>(null)
   const pendingSentenceRef = useRef<{ start: number } | null>(null)
+  // 用户手动定位单词或翻页后，音频同步在再次开始播放前不能把页码/选中句拉回去。
+  const manualSelectionRef = useRef(false)
   const paperRef = useRef<HTMLDivElement>(null)
   const recordingAudioRef = useRef<HTMLAudioElement>(null)
   const mediaRef = useRef<MediaRecorder | null>(null)
@@ -124,6 +126,10 @@ export default function PictureReader({
   const mountedRef = useRef(true)
   const recordStartingRef = useRef(false)
   const recordRequestRef = useRef(0)
+  // 档案切换后，pageIndex/mode 在绘本重新加载完成前仍属于旧档案；在
+  // progressOwnerRef 跟上之前不能写进度，否则会覆盖新档案自己的存档。
+  const progressOwnerRef = useRef(profile)
+  const effectProfileRef = useRef(profile)
 
   useEffect(() => {
     try { localStorage.setItem('pep:picture-panel:v1', panelOpen ? 'open' : 'closed') } catch { /* 隐私模式只保留本次状态 */ }
@@ -131,21 +137,33 @@ export default function PictureReader({
 
   useEffect(() => {
     let live = true
+    // 同一本绘本在阅读中切换学习档案时，initialPage 仍是旧档案打开时的
+    // 页码；这时要读新档案自己的存档，不能把旧档案的位置写给新档案。
+    const switchedProfile = effectProfileRef.current !== profile
+    effectProfileRef.current = profile
+    // 重新加载会卸载跟读面板，但 DOM 里的 <audio> 被移除后仍可能继续播放。
+    // 先停掉已保存录音的回放和进行中的录音；录音按开始时的档案/句子保存。
+    recordingAudioRef.current?.pause()
+    cancelPendingRecording()
+    stopRecording()
+    cancelWordSpeech()
     setBook(null)
     setError('')
     setAudioError('')
     setAudioPlaying(false)
     sentenceStopRef.current = null
     pendingSentenceRef.current = null
+    manualSelectionRef.current = false
     setCurrentTime(0)
     setDuration(0)
     loadPictureBook(entry).then(next => {
       if (!live) return
       setBook(next)
       const saved = readPictureProgress(next.id, profile)
-      const target = clamp(initialPage, 0, next.manifest.pages.length - 1)
+      const target = clamp(switchedProfile ? saved?.pageIndex ?? 0 : initialPage, 0, next.manifest.pages.length - 1)
+      progressOwnerRef.current = profile
       setPageIndex(target)
-      setMode(initialMode ?? saved?.mode ?? 'listen')
+      setMode(switchedProfile ? saved?.mode ?? initialMode ?? 'listen' : initialMode ?? saved?.mode ?? 'listen')
       setSelectedId(next.manifest.pages[target]?.sentences[0]?.id ?? null)
     }).catch(reason => {
       if (live) setError(reason instanceof Error ? reason.message : '绘本加载失败，请检查本地服务器。')
@@ -199,6 +217,9 @@ export default function PictureReader({
 
   useEffect(() => {
     if (!book) return
+    // 档案刚切换、绘本还没加载完时，pageIndex/mode 仍属于旧档案；等加载
+    // 完成并设置好新档案的位置后再写，否则会覆盖新档案自己的进度。
+    if (progressOwnerRef.current !== profile) return
     writePictureProgress(book.id, profile, { pageIndex, mode })
     // 把当前位置写回地址栏，刷新或分享链接时能回到同一跨页和模式。
     onPositionChange?.(pageIndex, mode)
@@ -301,6 +322,7 @@ export default function PictureReader({
       mountedRef.current = false
       recordRequestRef.current++
       recordStartingRef.current = false
+      recordingAudioRef.current?.pause()
       if (mediaRef.current?.state === 'recording') mediaRef.current.stop()
       streamRef.current?.getTracks().forEach(track => track.stop())
       cancelWordSpeech()
@@ -327,14 +349,31 @@ export default function PictureReader({
     pendingSentenceRef.current = null
     cancelPendingRecording()
     if (next !== 'listen') audioRef.current?.pause()
-    if (next !== 'practice') stopRecording()
+    // 离开跟读模式后录音面板会被卸载；不先暂停，正在回放的保存录音会在
+    // 面板消失后继续从扬声器里播放。
+    if (next !== 'practice') {
+      recordingAudioRef.current?.pause()
+      stopRecording()
+    }
   }
 
   function goPage(next: number) {
     if (!book) return
+    // 先记下翻页前音频是否在播放，再暂停句子片段。片段暂停后 paused 已经
+    // 变成 true，不能再用它判断“是否在播放”，否则手动翻页不会关闭跟随。
+    const wasPlaying = Boolean(audioRef.current && !audioRef.current.paused)
+    // 句子片段（包括等待音频元数据的定位）属于旧页：翻页时先停掉并清空终点，
+    // 否则片段播完会把选中句改回旧页，刚翻到的页面没有任何高亮。
+    if (sentenceStopRef.current || pendingSentenceRef.current) audioRef.current?.pause()
+    sentenceStopRef.current = null
+    pendingSentenceRef.current = null
+    // 手动翻页后暂停跟随滚动/选中，直到用户再次开始播放。
+    manualSelectionRef.current = true
     cancelPendingRecording()
+    // 已保存的录音属于旧页；翻页后立即停掉，避免它继续在后台播放。
+    recordingAudioRef.current?.pause()
     stopRecording()
-    if (audioRef.current && !audioRef.current.paused) setFollowAudio(false)
+    if (wasPlaying) setFollowAudio(false)
     setPageIndex(clamp(next, 0, lastPage))
     setRecordError('')
   }
@@ -344,6 +383,17 @@ export default function PictureReader({
     setZoomed(next)
     // 电脑端放大时收起右侧工具，让课本占满整行；手机上该开关不可见。
     if (next && window.matchMedia('(min-width: 981px)').matches) setPanelOpen(false)
+  }
+
+  function playAudio(audio: HTMLAudioElement) {
+    // 整集原声不能和已保存录音的回放同时出声；开始播放原声前先停掉录音。
+    recordingAudioRef.current?.pause()
+    void audio.play().catch(reason => {
+      // 暂停一个尚未真正开始的 play() 会以 AbortError 拒绝；这是用户主动翻页
+      // 或定位单词的结果，不是音频加载失败，不能显示成错误。
+      if (reason instanceof DOMException && reason.name === 'AbortError') return
+      setAudioError('整集音频无法播放，请检查本地服务器或音频文件。')
+    })
   }
 
   function toggleAudio() {
@@ -358,7 +408,7 @@ export default function PictureReader({
         try { audio.currentTime = 0 } catch { /* 忽略 */ }
         setCurrentTime(0)
       }
-      void audio.play().catch(() => setAudioError('整集音频无法播放，请检查本地服务器或音频文件。'))
+      playAudio(audio)
     } else audio.pause()
   }
 
@@ -387,11 +437,12 @@ export default function PictureReader({
     } else {
       pendingSentenceRef.current = { start }
     }
-    void audio.play().catch(() => setAudioError('整集音频无法播放，请检查本地服务器或音频文件。'))
+    playAudio(audio)
   }
 
   function syncToTime(value: number) {
     if (!timeline.length) return
+    if (manualSelectionRef.current) return
     let active: (typeof timeline)[number] | null = null
     for (const row of timeline) {
       if (row.start > value + 0.08) break
@@ -425,6 +476,8 @@ export default function PictureReader({
     if (!audio || !Number.isFinite(value)) return
     sentenceStopRef.current = null
     pendingSentenceRef.current = null
+    // 拖动进度条是用户明确要求回到音频位置，重新开启同步。
+    manualSelectionRef.current = false
     audio.currentTime = value
     setCurrentTime(value)
     syncToTime(value)
@@ -443,8 +496,10 @@ export default function PictureReader({
     }
     recordStartingRef.current = true
     const requestId = ++recordRequestRef.current
+    let acquired: MediaStream | null = null
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      acquired = stream
       // 权限弹窗可能停留很久；期间翻页、切换模式或离开页面时不要再开始录音。
       if (!mountedRef.current || requestId !== recordRequestRef.current) {
         stream.getTracks().forEach(track => track.stop())
@@ -479,14 +534,18 @@ export default function PictureReader({
         })
       }
       audioRef.current?.pause()
+      // 麦克风会拾取扬声器里的参考声音；录音开始前也要停掉已保存录音的回放。
+      recordingAudioRef.current?.pause()
       recordStart.current = Date.now()
       recorder.start()
       setRecordingState('recording')
     } catch {
-      streamRef.current?.getTracks().forEach(track => track.stop())
-      streamRef.current = null
-      // 权限弹窗期间已经翻页或离开时，这次失败不属于当前页，不能把错误显示到新页面。
+      // 只清理本次请求拿到的麦克风流。权限弹窗期间可能已经换了句子或翻页并
+      // 开始了新的录音，此时 streamRef 属于新会话，过期失败不能把它关掉。
+      acquired?.getTracks().forEach(track => track.stop())
       if (!mountedRef.current || requestId !== recordRequestRef.current) return
+      if (streamRef.current === acquired) streamRef.current = null
+      if (mediaRef.current && mediaRef.current.stream === acquired) mediaRef.current = null
       setRecordingState('idle')
       setRecordError('无法使用麦克风。请检查浏览器权限；拒绝授权时不会上传任何声音。')
     } finally {
@@ -505,6 +564,8 @@ export default function PictureReader({
     const meta = recordingMeta
     if (!meta) return
     const targetKey = recordingTargetKey
+    // 删除后面板会卸载 <audio>；元素对象仍可能继续播放，先让声音停下。
+    recordingAudioRef.current?.pause()
     setRecordError('')
     try {
       await deleteRecording(meta.id)
@@ -548,6 +609,14 @@ export default function PictureReader({
 
   function focusWord(word: string) {
     if (!book) return
+    // 定位是手动导航：先暂停整集音频并清掉句子片段终点，否则下一次
+    // timeupdate 会立刻用正在朗读的句子覆盖选中句，跟随还会把页面翻回原页。
+    audioRef.current?.pause()
+    // 单词朗读和已保存录音不能同时出声；定位/朗读前停掉录音回放。
+    recordingAudioRef.current?.pause()
+    sentenceStopRef.current = null
+    pendingSentenceRef.current = null
+    manualSelectionRef.current = true
     cancelPendingRecording()
     stopRecording()
     cancelWordSpeech()
@@ -571,6 +640,7 @@ export default function PictureReader({
       return
     }
     audioRef.current?.pause()
+    recordingAudioRef.current?.pause()
     cancelPendingRecording()
     stopRecording()
     cancelWordSpeech()
@@ -723,7 +793,7 @@ export default function PictureReader({
             <span className="pbook-player-icon" aria-hidden="true"><Headphones size={17}/></span>
             <span className="pbook-player-title"><strong>整集原声</strong><small title={[episodeLabel(book.manifest.episode), book.manifest.title].filter(Boolean).join(' · ')}>{[episodeLabel(book.manifest.episode), book.manifest.title].filter(Boolean).join(' · ')}</small></span>
             <div className="pbook-player-actions">
-              {hasTimestamps && <button type="button" className="pbook-player-follow" aria-pressed={followAudio} title={followAudio ? '关闭后页面不再跟随音频自动翻页' : '开启后页面跟随音频自动翻到当前句'} onClick={() => setFollowAudio(value => !value)}><BookOpen size={14}/><span>{followAudio ? '跟随中' : '跟随'}</span></button>}
+              {hasTimestamps && <button type="button" className="pbook-player-follow" aria-pressed={followAudio} title={followAudio ? '关闭后页面不再跟随音频自动翻页' : '开启后页面跟随音频自动翻到当前句'} onClick={() => { const next = !followAudio; setFollowAudio(next); if (next) manualSelectionRef.current = false }}><BookOpen size={14}/><span>{followAudio ? '跟随中' : '跟随'}</span></button>}
               <button type="button" className="pbook-player-loop" aria-pressed={loop} title="循环整集" onClick={() => setLoop(value => !value)}><Repeat size={15}/><span>循环</span></button>
             </div>
           </div>
@@ -742,7 +812,7 @@ export default function PictureReader({
             ref={audioRef}
             src={book.manifest.audio}
             preload="metadata"
-            onPlay={() => { setAudioPlaying(true); if (!sentenceStopRef.current) syncToTime(audioRef.current?.currentTime ?? 0) }}
+            onPlay={() => { manualSelectionRef.current = false; setAudioPlaying(true); if (!sentenceStopRef.current) syncToTime(audioRef.current?.currentTime ?? 0) }}
             onPause={() => setAudioPlaying(false)}
             onTimeUpdate={handleTimeUpdate}
             onLoadedMetadata={event => {

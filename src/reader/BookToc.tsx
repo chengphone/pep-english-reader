@@ -57,7 +57,10 @@ export default function BookToc({ entries, bookTitle, currentPage, onSelect, onC
 
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || document.querySelector('.page-video-backdrop, .reading-dialog-backdrop')) return
+      // 目录常驻在阅读页侧边，其他弹层打开时它仍在 DOM 中。Esc 一次只关闭
+      // 最上层：视频、学习/统计/书签/离线/教师弹窗、热区编辑、视图菜单和
+      // “更多”菜单都会自行处理 Escape，不能让目录跟着一起关掉。
+      if (event.key !== 'Escape' || document.querySelector('.page-video-backdrop, .learning-dialog-backdrop, .reading-dialog-backdrop, .hotspot-editor, .reader-more-menu, .reading-view-tools.is-open')) return
       event.preventDefault()
       onClose()
     }

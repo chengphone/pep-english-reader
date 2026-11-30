@@ -7,6 +7,7 @@ import type { LocalBook, ReaderItem, ReaderManifest, ReaderPage, ReaderResource,
 const DEFAULT_CATALOG = (import.meta.env?.BASE_URL ?? '/pep-english-reader/') + 'remote-books.json'
 const PAGE_KEY = 'pep:remote-page:'
 const TRANSLATION_KEY = 'pep:remote-translation:'
+const TRANSLATION_KEY_V2 = 'pep:remote-translation-v2:'
 const ITEMS_KEY = 'pep:remote-items:'
 
 function isObject(value: unknown): value is Record<string, any> { return !!value && typeof value === 'object' && !Array.isArray(value) }
@@ -163,7 +164,9 @@ export async function loadRemoteBook(entry: RemoteBookEntry): Promise<LocalBook>
         order: Number.isFinite(item.order) ? item.order : 0,
         rects: Array.isArray(item.rects) ? item.rects.filter(isRect) : [],
         audio: item.audio ? safeUrl(item.audio, manifestUrl) : undefined,
-        translation: item.translation ?? readRemoteTranslation(bookId, item.id),
+        // 老师在本机改过的释义优先于清单自带释义；否则编辑后一刷新就退回原文，
+        // 与“中文翻译已保存在本机浏览器”的提示不符。
+        translation: readRemoteTranslation(bookId, item.id) ?? item.translation,
       })),
       resources: Array.isArray(page.resources)
         ? page.resources.filter(isResource).flatMap(resource => {
@@ -206,12 +209,30 @@ export function readRemotePage(bookId: string): number {
 export function writeRemotePage(bookId: string, page: number): boolean {
   return writeStorage(PAGE_KEY + bookId, String(Math.max(0, Math.trunc(page))))
 }
+// 教材 id 和条目 id 都可能含冒号，直接拼接会让 ("a:b", "c") 和 ("a", "b:c")
+// 共用同一个存储键。JSON 数组编码对任意字符串都是单射的，也不会像
+// encodeURIComponent 那样在孤立代理项上抛错；v2 前缀与旧键彻底隔开。
+function translationKey(bookId: string, itemId: string) {
+  return TRANSLATION_KEY_V2 + JSON.stringify([bookId, itemId])
+}
+// 旧版本用原始 id 拼接；读取时回退到旧键，已有翻译不会因升级丢失。
+function legacyTranslationKey(bookId: string, itemId: string) {
+  return TRANSLATION_KEY + bookId + ':' + itemId
+}
 export function readRemoteTranslation(bookId: string, itemId: string): string | undefined {
-  return readStorage(TRANSLATION_KEY + bookId + ':' + itemId) ?? undefined
+  const key = translationKey(bookId, itemId), legacy = legacyTranslationKey(bookId, itemId)
+  return readStorage(key) ?? (legacy === key ? undefined : readStorage(legacy)) ?? undefined
 }
 export function writeRemoteTranslation(bookId: string, itemId: string, text: string): boolean {
-  const key = TRANSLATION_KEY + bookId + ':' + itemId
-  if (!text.trim()) { try { localStorage.removeItem(key); return true } catch { return false } }
+  const key = translationKey(bookId, itemId), legacy = legacyTranslationKey(bookId, itemId)
+  if (!text.trim()) {
+    try {
+      localStorage.removeItem(key)
+      // 清空必须同时删掉旧键，否则旧翻译会在回退读取时复活。
+      if (legacy !== key) localStorage.removeItem(legacy)
+      return true
+    } catch { return false }
+  }
   return writeStorage(key, text.trim())
 }
 

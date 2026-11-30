@@ -4,6 +4,8 @@ import { pronunciationScore, scoreMessage, type ProfileId } from './learningCore
 import { deleteRecording, latestRecording, listRecordings, readRecording, saveRecording, type RecordingMeta } from './recordingStore'
 import type { ReaderItem } from './types'
 
+export type RecordingSavedContext = { profile: ProfileId; page: number }
+
 type Props = {
   profile: ProfileId
   bookId: string
@@ -12,7 +14,9 @@ type Props = {
   selected: ReaderItem | null
   onPlay: (item: ReaderItem) => void
   onBeforeRecord: () => void
-  onSaved: (item: ReaderItem, score?: number) => void
+  // 保存是异步的；录音期间可能换了目标词、翻页或切换学习档案。回调必须带上
+  // 开始录音时的档案和页码，不能读取回调执行时的当前值。
+  onSaved: (item: ReaderItem, score: number | undefined, context: RecordingSavedContext) => void
 }
 
 type RecognitionLike = {
@@ -56,7 +60,7 @@ function pickMime() {
 
 // P1 录音跟读 + P2 浏览器语音评分。录音只写入本机 IndexedDB；
 // 语音评分默认关闭，开启后由浏览器语音服务返回识别文本。
-export default function RecordingPanel({ profile, bookId, items, selected, onPlay, onBeforeRecord, onSaved }: Props) {
+export default function RecordingPanel({ profile, bookId, page, items, selected, onPlay, onBeforeRecord, onSaved }: Props) {
   const target = items.find(item => item.id === selected?.id) ?? items[0]
   const [status, setStatus] = useState<'idle' | 'starting' | 'recording' | 'saving'>('idle')
   const [elapsed, setElapsed] = useState(0)
@@ -81,7 +85,7 @@ export default function RecordingPanel({ profile, bookId, items, selected, onPla
   const mounted = useRef(true)
   // 录音开始后锁定目标词和资料归属，翻页或点选其他词时停止本次录音，
   // 不能把旧录音保存到新词名下。
-  const take = useRef<{ item: ReaderItem; profile: ProfileId; bookId: string; key: string } | null>(null)
+  const take = useRef<{ item: ReaderItem; profile: ProfileId; bookId: string; page: number; key: string } | null>(null)
   const startRequest = useRef(0)
   const takeKey = target ? `${profile}:${bookId}:${target.id}` : ''
   const takeKeyRef = useRef(takeKey)
@@ -111,8 +115,11 @@ export default function RecordingPanel({ profile, bookId, items, selected, onPla
     startRequest.current++
     stopAudio()
     if (status === 'recording') stop()
-    // 麦克风权限弹窗还没返回时换了目标词：这次请求已经作废，恢复成可再次点击。
-    else if (status === 'starting') setStatus('idle')
+    // 换词后作废旧的麦克风请求，并允许为新词录音。
+    else if (status === 'starting') {
+      take.current = null
+      setStatus('idle')
+    }
   }, [takeKey])
 
   useEffect(() => {
@@ -182,7 +189,10 @@ export default function RecordingPanel({ profile, bookId, items, selected, onPla
     }
     const item = target
     const key = takeKey
-    take.current = { item, profile, bookId, key }
+    // 每次请求持有独立的会话对象。权限弹窗返回时可能已经换了目标并开始新的录音，
+    // 过期请求只能清理自己的会话，不能清空或关闭新会话的归属与麦克风流。
+    const session = { item, profile, bookId, page, key }
+    take.current = session
     const requestId = ++startRequest.current
     onBeforeRecord()
     stopAudio()
@@ -194,7 +204,7 @@ export default function RecordingPanel({ profile, bookId, items, selected, onPla
       const media = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
       if (!mounted.current || requestId !== startRequest.current || takeKeyRef.current !== key) {
         media.getTracks().forEach(track => track.stop())
-        take.current = null
+        if (take.current === session) take.current = null
         return
       }
       stream.current = media
@@ -211,10 +221,14 @@ export default function RecordingPanel({ profile, bookId, items, selected, onPla
       timer.current = window.setInterval(() => setElapsed((Date.now() - startedAt.current) / 1000), 100)
       if (speechEnabled && speechSupported) recognitionResult.current = startRecognition()
     } catch (reason) {
-      stream.current?.getTracks().forEach(track => track.stop())
-      stream.current = null
-      take.current = null
-      if (!mounted.current || requestId !== startRequest.current) return
+      // 已经作废的权限请求（例如换了目标词）失败时，不能停掉正在录音的新麦克风流。
+      if (requestId !== startRequest.current) return
+      if (take.current === session) {
+        stream.current?.getTracks().forEach(track => track.stop())
+        stream.current = null
+        take.current = null
+      }
+      if (!mounted.current) return
       setStatus('idle')
       setError(reason instanceof DOMException && reason.name === 'NotAllowedError'
         ? '麦克风权限被拒绝，请在浏览器设置中允许后重试。'
@@ -256,6 +270,10 @@ export default function RecordingPanel({ profile, bookId, items, selected, onPla
       const saved = await saveRecording({ profile: current.profile, bookId: current.bookId, itemId: item.id, text: item.text, duration, score, mime, blob })
       const stillCurrent = mounted.current && take.current === current && takeKeyRef.current === current.key
       take.current = null
+      // 录音已经写入本机存储，评分结果属于开始录音时的档案和页码。切换学习
+      // 档案会让学习面板连同本组件卸载；onSaved 只写学习库，不更新组件状态，
+      // 因此卸载后也必须调用，不能把这次跟读的分数丢掉。
+      onSaved(item, score, { profile: current.profile, page: current.page })
       if (!mounted.current) return
       if (stillCurrent) {
         setMeta(saved)
@@ -263,7 +281,6 @@ export default function RecordingPanel({ profile, bookId, items, selected, onPla
         setElapsed(duration)
       }
       setStatus('idle')
-      onSaved(item, score)
     } catch {
       take.current = null
       if (!mounted.current) return

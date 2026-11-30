@@ -168,6 +168,24 @@ assert.throws(()=>normalizeReaderManifest({...oldManifest,pages:[{...oldManifest
  assert.equal(resources[1].title,'V')
  assert.equal('poster' in resources[1],false)
 }
+// 同一页重复的资源 id 会让 React key 冲突、两条音频同时显示为播放中；
+// 补后缀时必须避开清单里本来就有的 ~2 编号，同时不能影响跨页连续播的 id。
+{
+ const clean={schemaVersion:1,bookId:'b',title:'T',publisherId:'pep',pages:[
+  {page:1,image:'pages/1.svg',items:[],resources:[
+   {id:'same',kind:'audio',src:'a.mp3'},
+   {id:'same',kind:'audio',src:'b.mp3'},
+   {id:'same~2',kind:'audio',src:'c.mp3'},
+  ]},
+  {page:2,image:'pages/2.svg',items:[],resources:[
+   {id:'same',kind:'audio',src:'a.mp3',continuous:true},
+  ]},
+ ]}
+ const normalized=normalizeReaderManifest(clean)
+ assert.deepEqual(normalized.pages[0].resources.map(resource=>resource.id),['same','same~3','same~2'])
+ assert.equal(normalized.pages[1].resources[0].id,'same','跨页连续播依赖相邻页保持同一个 id')
+ assert.deepEqual(normalizeReaderManifest(normalized).pages[0].resources.map(resource=>resource.id),['same','same~3','same~2'])
+}
 
 // 翻页续播只认两页都标记 continuous 的同一段音频。
 {

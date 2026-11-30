@@ -146,6 +146,8 @@ export function useReaderPlayback(book:LocalBook|null,onSelect:(item:ReaderItem)
  function setVolume(value:number){
   const next=Math.max(0,Math.min(1,value));volumeRef.current=next;setVolumeState(next)
   if(audio.current)audio.current.volume=next
+  // 静音时拖音量滑杆应直接恢复声音，否则滑杆会跳回 0、声音也不回来。
+  if(next>0&&mutedRef.current){mutedRef.current=false;setMutedState(false);if(audio.current)audio.current.muted=false}
  }
  function toggleMute(){
   const next=!mutedRef.current;mutedRef.current=next;setMutedState(next)

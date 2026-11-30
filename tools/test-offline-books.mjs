@@ -331,6 +331,146 @@ test('updating an offline book refreshes cached URLs', async () => {
   }
 })
 
+test('a response body that never finishes is bounded by the request timeout', async () => {
+  const originalWindow = globalThis.window
+  const originalCaches = globalThis.caches
+  const originalLocation = globalThis.location
+  const originalLocalStorage = globalThis.localStorage
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const metadata = new Map()
+  const saved = new Map()
+  const imageUrl = 'https://example.test/book-data/stalled/page.jpg'
+  // 真实 Cache API 会读完整正文才提交；这里也必须等正文，才能覆盖“只等到响应头”的漏洞。
+  const cache = { match: async () => undefined, put: async (url, response) => { await response.arrayBuffer(); saved.set(String(url), response) } }
+  globalThis.location = { origin: 'https://example.test' }
+  globalThis.caches = { open: async () => cache }
+  globalThis.window = { caches: globalThis.caches }
+  globalThis.localStorage = { getItem: key => metadata.get(key) ?? null, setItem: (key, value) => metadata.set(key, String(value)) }
+  globalThis.setTimeout = (callback, ms, ...args) => originalSetTimeout(callback, Math.min(ms, 30), ...args)
+  globalThis.fetch = (url, init = {}) => {
+    if (String(url).endsWith('/book.json')) return Promise.resolve(new Response('manifest'))
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial'))
+        init.signal?.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true })
+      },
+    })
+    return Promise.resolve(new Response(body, { status: 200, headers: { 'content-length': '999999' } }))
+  }
+  try {
+    const book = {
+      id: 'stalled', remote: true, manifestUrl: 'https://example.test/book-data/stalled/book.json', assets: {},
+      manifest: { title: 'Stalled', pages: [{ page: 1, image: imageUrl, items: [] }] },
+    }
+    const result = await Promise.race([
+      cacheBook(book, () => {}),
+      new Promise((_, reject) => originalSetTimeout(() => reject(new Error('cacheBook hung on a stalled response body')), 1500)),
+    ])
+    assert.deepEqual(result.failures, [imageUrl])
+    assert.equal(saved.has(imageUrl), false)
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+    if (originalCaches === undefined) delete globalThis.caches
+    else globalThis.caches = originalCaches
+    if (originalLocation === undefined) delete globalThis.location
+    else globalThis.location = originalLocation
+    if (originalLocalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalLocalStorage
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+  }
+})
+
+test('a CORS fetch failure falls back to a no-cors cache write', async () => {
+  const originalWindow = globalThis.window
+  const originalCaches = globalThis.caches
+  const originalLocation = globalThis.location
+  const originalLocalStorage = globalThis.localStorage
+  const originalFetch = globalThis.fetch
+  const metadata = new Map()
+  const saved = new Map()
+  const requests = []
+  const imageUrl = 'https://example.test/book-data/opaque/page.jpg'
+  const cache = { match: async () => undefined, put: async (url, response) => { saved.set(String(url), response.clone()) } }
+  globalThis.location = { origin: 'https://example.test' }
+  globalThis.caches = { open: async () => cache }
+  globalThis.window = { caches: globalThis.caches }
+  globalThis.localStorage = { getItem: key => metadata.get(key) ?? null, setItem: (key, value) => metadata.set(key, String(value)) }
+  globalThis.fetch = async (url, init = {}) => {
+    requests.push({ url: String(url), mode: init.mode })
+    if (String(url).endsWith('/book.json')) return new Response('manifest')
+    // 跨域媒体缺少 CORS 头时并发 fetch 会以 TypeError 拒绝；no-cors 重试仍可写入缓存。
+    if (init.mode === 'cors') throw new TypeError('Failed to fetch')
+    return new Response('cached')
+  }
+  try {
+    const book = { id: 'opaque', remote: true, manifestUrl: 'https://example.test/book-data/opaque/book.json', assets: {}, manifest: { title: 'Opaque', pages: [{ page: 1, image: imageUrl, items: [] }] } }
+    const result = await cacheBook(book, () => {})
+    assert.deepEqual(result.failures, [])
+    assert.deepEqual(result.meta.urls.sort(), ['https://example.test/book-data/opaque/book.json', imageUrl].sort())
+    assert.equal(saved.has(imageUrl), true)
+    assert.deepEqual(requests.filter(row => row.url === imageUrl).map(row => row.mode), ['cors', 'no-cors'])
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+    if (originalCaches === undefined) delete globalThis.caches
+    else globalThis.caches = originalCaches
+    if (originalLocation === undefined) delete globalThis.location
+    else globalThis.location = originalLocation
+    if (originalLocalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalLocalStorage
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('a cache write failure does not redownload the file in no-cors mode', async () => {
+  const originalWindow = globalThis.window
+  const originalCaches = globalThis.caches
+  const originalLocation = globalThis.location
+  const originalLocalStorage = globalThis.localStorage
+  const originalFetch = globalThis.fetch
+  const metadata = new Map()
+  const saved = new Map()
+  const requests = []
+  const imageUrl = 'https://example.test/book-data/quota/page.jpg'
+  const cache = {
+    match: async () => undefined,
+    put: async (url, response) => {
+      if (String(url) === imageUrl) throw new Error('quota exceeded')
+      saved.set(String(url), response.clone())
+    },
+  }
+  globalThis.location = { origin: 'https://example.test' }
+  globalThis.caches = { open: async () => cache }
+  globalThis.window = { caches: globalThis.caches }
+  globalThis.localStorage = { getItem: key => metadata.get(key) ?? null, setItem: (key, value) => metadata.set(key, String(value)) }
+  globalThis.fetch = async (url, init = {}) => {
+    requests.push({ url: String(url), mode: init.mode })
+    return new Response(String(url).endsWith('/book.json') ? 'manifest' : 'image')
+  }
+  try {
+    const book = { id: 'quota', remote: true, manifestUrl: 'https://example.test/book-data/quota/book.json', assets: {}, manifest: { title: 'Quota', pages: [{ page: 1, image: imageUrl, items: [] }] } }
+    const result = await cacheBook(book, () => {})
+    assert.deepEqual(result.failures, [imageUrl])
+    // 响应已经拿到，只是缓存写入失败；再发一次 no-cors 请求只会浪费带宽。
+    assert.deepEqual(requests.filter(row => row.url === imageUrl).map(row => row.mode), ['cors'])
+    assert.equal(saved.has(imageUrl), false)
+    assert.deepEqual(result.meta.urls, ['https://example.test/book-data/quota/book.json'])
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+    if (originalCaches === undefined) delete globalThis.caches
+    else globalThis.caches = originalCaches
+    if (originalLocation === undefined) delete globalThis.location
+    else globalThis.location = originalLocation
+    if (originalLocalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalLocalStorage
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('failed offline refresh keeps its previous cached response', async () => {
   const originalWindow = globalThis.window
   const originalCaches = globalThis.caches

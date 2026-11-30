@@ -15,7 +15,7 @@ import {
   writePictureProgress,
 } from '../src/pictureBooks.ts'
 import { PICTURE_ARCS, arcForEntry, arcForEpisode, groupPictureEntries } from '../src/pictureArcs.ts'
-import { groupPictureSeries, nextPictureInSeries } from '../src/pictureSeries.ts'
+import { groupPictureSeries, nextPictureInSeries, pictureSeriesKey } from '../src/pictureSeries.ts'
 import { pictureQuizAnswer } from '../src/picture/quizState.ts'
 import { slimPictureCatalogRows } from './pictureCatalog.mjs'
 
@@ -182,6 +182,16 @@ test('home shelves group serialized picture books by series', () => {
     ['绘本', ['e']],
   ])
   assert.deepEqual(groupPictureSeries([]), [])
+  // 自定义/私有目录里同一套书的 series 可能只差大小写或空白；它们必须留在同一组，
+  // 否则首页“继续学习”会同时出现单集卡片和整套卡片。
+  const mixedCase = groupPictureSeries([
+    { id: 'm1', series: 'Journey to the West', episode: 1 },
+    { id: 'm2', series: ' journey to the west ', episode: 2 },
+  ])
+  assert.equal(mixedCase.length, 1)
+  assert.deepEqual(mixedCase[0].episodes.map(entry => entry.id), ['m1', 'm2'])
+  assert.equal(pictureSeriesKey(' Journey to the West '), mixedCase[0].key)
+  assert.equal(pictureSeriesKey('   '), '绘本')
 })
 
 test('next episode stays inside the same picture series', () => {
@@ -450,7 +460,7 @@ test('picture manifest skips unusable pages and falls back to default media URLs
       {
         image: 'pages/001.jpg',
         sentences: [
-          { text: 'Hello', rects: [[0, 0, 0.5, 0.2], 'bad', [0.8, 0.1, 0.2, 0.3], [-0.1, 0, 0.2, 0.3], [0.1, 0.1, 1.2, 0.3]], start: '1.2', end: '2.5' },
+          { text: 'Hello', rects: [[0, 0, 0.5, 0.2], 'bad', [0.8, 0.1, 0.2, 0.3], [0.6, 0.2, 0.1, 0.05], [-0.1, 0, 0.2, 0.3], [0.1, 0.1, 1.2, 0.3]], start: '1.2', end: '2.5' },
           { text: 'No timing: null', rects: [], start: null, end: null },
           { text: 'No timing: empty', rects: [], start: '', end: '' },
           { text: 'No timing: false', rects: [], start: false, end: false },
@@ -474,7 +484,8 @@ test('picture manifest skips unusable pages and falls back to default media URLs
   assert.equal(normalized.pages.length, 2)
   assert.equal(normalized.pages[0].image, 'https://example.test/picture-data/books/x/pages/001.jpg')
   assert.equal(normalized.pages[0].sentences.length, 5)
-  assert.deepEqual(normalized.pages[0].sentences[0].rects, [[0, 0, 0.5, 0.2]])
+  // 绘本热区是 [x, y, 宽, 高]：宽度可以小于 x，不能按教材热区的右下角坐标校验。
+  assert.deepEqual(normalized.pages[0].sentences[0].rects, [[0, 0, 0.5, 0.2], [0.8, 0.1, 0.2, 0.3], [0.6, 0.2, 0.1, 0.05]])
   assert.equal(normalized.pages[0].sentences[0].start, 1.2)
   for (const sentence of normalized.pages[0].sentences.slice(1, 4)) {
     assert.equal(sentence.start, undefined)
@@ -505,5 +516,46 @@ test('duplicate sentence ids on one page are made unique', () => {
       ],
     }],
   }, base)
-  assert.deepEqual(normalized.pages[0].sentences.map(sentence => sentence.id), ['s1', 's1-2', 's1-2-2', 's1-3'])
+  assert.deepEqual(normalized.pages[0].sentences.map(sentence => sentence.id), ['s1', 's1-3', 's1-2', 's1-4'])
+  assert.equal(new Set(normalized.pages[0].sentences.map(sentence => sentence.id)).size, 4)
+})
+
+test('duplicate sentence ids across pages are made unique for recordings', () => {
+  const base = new URL('https://example.test/picture-data/books/x/book.json')
+  const normalized = normalizePictureManifest({
+    pages: [
+      { image: 'p1.jpg', sentences: [{ id: 's1', text: 'One' }] },
+      { image: 'p2.jpg', sentences: [{ id: 's1', text: 'Two' }, { id: 's1-2', text: 'Three' }] },
+    ],
+  }, base)
+  // 录音键是 bookId + 句子 id：跨页重复时必须改名，否则第二页会读到第一页的录音。
+  assert.deepEqual(normalized.pages[0].sentences.map(sentence => sentence.id), ['s1'])
+  assert.deepEqual(normalized.pages[1].sentences.map(sentence => sentence.id), ['s1-3', 's1-2'])
+})
+
+test('generated sentence ids never take over ids that exist later in the manifest', () => {
+  const base = new URL('https://example.test/picture-data/books/x/book.json')
+  const duplicate = normalizePictureManifest({
+    pages: [{
+      image: 'p.jpg',
+      sentences: [
+        { id: 'a', text: 'One' },
+        { id: 'a', text: 'Two' },
+        { id: 'a-2', text: 'Three' },
+      ],
+    }],
+  }, base)
+  // 第二个 a 要生成 a-3，而不是抢占清单里本来就有的 a-2。
+  assert.deepEqual(duplicate.pages[0].sentences.map(sentence => sentence.id), ['a', 'a-3', 'a-2'])
+  // 自动补的缺省 id 也不能占用后面显式写出的 p0-s1。
+  const fallback = normalizePictureManifest({
+    pages: [{
+      image: 'p.jpg',
+      sentences: [
+        { text: 'One' },
+        { id: 'p0-s1', text: 'Two' },
+      ],
+    }],
+  }, base)
+  assert.deepEqual(fallback.pages[0].sentences.map(sentence => sentence.id), ['p0-s1-2', 'p0-s1'])
 })

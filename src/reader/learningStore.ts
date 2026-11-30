@@ -187,8 +187,7 @@ export function recordWordResult(options: {
   kind: QuizKind
   correct: boolean
   score?: number
-}) {
-  const profile = activeProfile()
+}, profile = activeProfile()) {
   const now = Date.now()
   const key = profileWordKey(options.bookId, options.item.id)
   update(state => {
@@ -226,11 +225,11 @@ export function recordRecordingResult(options: {
   page: number
   item: ReaderItem
   score?: number
-}) {
+}, profile = activeProfile()) {
   // 没有语音识别分数时只保留录音，不把“读过一遍”当成答对，
   // 否则统计页会出现没有评分依据的 100% 正确率。
   if (typeof options.score !== 'number') return
-  recordWordResult({ ...options, kind: 'recording', correct: options.score >= 75, score: options.score })
+  recordWordResult({ ...options, kind: 'recording', correct: options.score >= 75, score: options.score }, profile)
 }
 
 export function toggleBookmark(bookId: string, page: number, label: string) {

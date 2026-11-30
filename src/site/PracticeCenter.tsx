@@ -82,7 +82,8 @@ export default function PracticeCenter({
         <span>运行本地服务器并接入 Journey to the West 后，词汇小测会出现在这里。</span>
         <code>npm run book:prepare-picture &amp;&amp; npm run book:serve</code>
       </div>)}
-      {pictureBooks.length > 0 && !quizBooks.length && <div className="page-empty"><Search size={22}/><strong>没有匹配的绘本</strong><span>换一个书名或集数试试。</span><button type="button" className="page-empty-action" onClick={() => setQuery('')}>清空搜索</button></div>}
+      {/* 只有确实输入了搜索词才显示“没有匹配”；否则清空搜索按钮什么也不会改变。 */}
+      {pictureBooks.length > 0 && needle && !quizBooks.length && <div className="page-empty"><Search size={22}/><strong>没有匹配的绘本</strong><span>换一个书名或集数试试。</span><button type="button" className="page-empty-action" onClick={() => setQuery('')}>清空搜索</button></div>}
       {visible.length > 0 && <div className="quiz-book-list">
         {visible.map(entry => <article key={entry.id} className="quiz-book-row">
           <div className="quiz-book-cover" aria-hidden="true"><img src={pictureArt(entry)} alt="" loading="lazy"/></div>

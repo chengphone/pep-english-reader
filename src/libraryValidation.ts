@@ -47,7 +47,18 @@ export function normalizeReaderManifest<T>(value:T):T{
   // 逐条净化可选字段，标题再坏也不会进入 JSX。
   if(page.resources!==undefined){
    page.resources=Array.isArray(page.resources)?page.resources.filter(isResource):[]
+   // 同一页的课堂资源 id 是 React key 和播放高亮的身份；重复时两条音频会
+   // 一起高亮、互相控制。按条目同样的规则补唯一后缀，并避开已有后缀 id。
+   // 只在页内去重，相邻页可以继续用同一个 id 表示跨页连续播放。
+   const reservedResourceIds=new Set<string>(page.resources.map((resource:ReaderResource)=>resource.id))
+   const seenResourceIds=new Set<string>()
    for(const resource of page.resources){
+    if(seenResourceIds.has(resource.id)){
+     let suffix=2,candidate=`${resource.id}~${suffix}`
+     while(seenResourceIds.has(candidate)||reservedResourceIds.has(candidate))candidate=`${resource.id}~${++suffix}`
+     resource.id=candidate
+    }
+    seenResourceIds.add(resource.id)
     if(typeof resource.title!=='string'||!resource.title.trim())resource.title=resource.kind==='audio'?'本页音频':'课堂动漫'
     if(resource.subtitle!==undefined&&typeof resource.subtitle!=='string')delete resource.subtitle
     if(resource.poster!==undefined&&typeof resource.poster!=='string')delete resource.poster

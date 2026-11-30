@@ -71,11 +71,12 @@ export async function savePictureOffline(
     let stored = false
     try {
       // A bounded request keeps one unavailable resource from pinning the whole queue.
-      const response = await fetchWithTimeout(url, { cache: 'reload', signal }, response => response, requestTimeoutMs)
-      if (response.ok && response.type !== 'opaque') {
-        await cache.put(url, response.clone())
-        stored = true
-      }
+      // 正文也要在超时内写完缓存：只等响应头就返回时，服务器中断正文会让 cache.put 一直挂起。
+      stored = await fetchWithTimeout(url, { cache: 'reload', signal }, async incoming => {
+        if (!incoming.ok || incoming.type === 'opaque') return false
+        await cache.put(url, incoming.clone())
+        return true
+      }, requestTimeoutMs)
     } catch (error) {
       if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
       // Single-resource network/timeout failure is reported through saved / total.

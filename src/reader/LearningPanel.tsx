@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { ChevronLeft, ChevronRight, Headphones, Pause, Pencil, Play, Square, X } from 'lucide-react'
 import PageResources from './PageResources'
 import PracticePanel from './PracticePanel'
-import RecordingPanel from './RecordingPanel'
+import RecordingPanel, { type RecordingSavedContext } from './RecordingPanel'
 import ReviewPanel from './ReviewPanel'
 import type { QuizQuestion, ProfileId } from './learningCore'
 import type { ReaderItem, ReaderPage, ReaderResource } from './types'
@@ -40,7 +40,7 @@ type Props = {
   onPlaySequence: (items: ReaderItem[]) => void
   onRecordItem: (item: ReaderItem) => void
   onQuizResult: (item: ReaderItem, kind: QuizQuestion['kind'], correct: boolean) => void
-  onRecordingSaved: (item: ReaderItem, score?: number) => void
+  onRecordingSaved: (item: ReaderItem, score: number | undefined, context: RecordingSavedContext) => void
   onReadPage: () => void
   onRepeat: (value: number) => void
   onSpeed: (value: number) => void

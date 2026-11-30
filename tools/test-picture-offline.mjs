@@ -15,14 +15,18 @@ function makeBook(overrides = {}) {
   }
 }
 
-function installEnvironment(fetchImpl = async () => new Response('asset')) {
+function installEnvironment(fetchImpl = async () => new Response('asset'), { consumeBody = false } = {}) {
   const originalCaches = globalThis.caches
   const originalLocation = globalThis.location
   const originalFetch = globalThis.fetch
   const values = new Map()
   const cache = {
     match: async url => values.get(String(url))?.clone(),
-    put: async (url, response) => { values.set(String(url), response.clone()) },
+    put: async (url, response) => {
+      // 真实 Cache API 提交前会读完整正文；测试可选模拟这一行为。
+      if (consumeBody) await response.clone().arrayBuffer()
+      values.set(String(url), response.clone())
+    },
   }
   globalThis.location = { origin: 'https://example.test', href: 'https://example.test/pep-english-reader/' }
   globalThis.caches = { open: async () => cache }
@@ -102,6 +106,30 @@ test('a stalled picture file times out and the rest of the queue completes as pa
     const started = Date.now()
     const state = await savePictureOffline(makeBook(), () => {}, undefined, 20)
     assert.equal(state.supported, true)
+    assert.equal(state.complete, false)
+    assert.equal(state.saved, 0)
+    assert(Date.now() - started < 500)
+  } finally {
+    env.restore()
+  }
+})
+
+test('a picture response body that never finishes is bounded by the request timeout', async () => {
+  const env = installEnvironment((_url, init) => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial'))
+        init.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true })
+      },
+    })
+    return Promise.resolve(new Response(body, { status: 200, headers: { 'content-length': '999999' } }))
+  }, { consumeBody: true })
+  try {
+    const started = Date.now()
+    const state = await Promise.race([
+      savePictureOffline(makeBook(), () => {}, undefined, 20),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('savePictureOffline hung on a stalled response body')), 1500)),
+    ])
     assert.equal(state.complete, false)
     assert.equal(state.saved, 0)
     assert(Date.now() - started < 500)

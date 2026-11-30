@@ -64,6 +64,12 @@ export function usePageAudio(page: ReaderPage | undefined): PageAudioController 
     () => (page?.resources ?? []).filter(resource => resource.kind === 'audio'),
     [page],
   )
+  // 保存翻译或热区会重建 page 对象。续播逻辑依赖对象身份时，同一页正在
+  // 播放的普通音频也会被误停；用页码和音频资源签名判断是否真的换了内容。
+  const pageNumber = page?.page
+  const audioSignature = resources
+    .map(resource => `${resource.id}\n${resource.src}\n${resource.continuous ? 1 : 0}`)
+    .join('\n')
   const [activeResource, setActiveResourceState] = useState<ReaderResource | null>(null)
   const [playing, setPlaying] = useState(false)
   const [current, setCurrent] = useState(0)
@@ -229,6 +235,13 @@ export function usePageAudio(page: ReaderPage | undefined): PageAudioController 
     volumeRef.current = next
     setVolumeState(next)
     if (audio.current) audio.current.volume = next
+    // 静音时拖动音量滑杆应当直接恢复声音：滑杆显示的是 0，若只改 volume
+    // 而不解除静音，声音不会回来，滑杆也会立刻跳回 0，看起来像坏了。
+    if (next > 0 && mutedRef.current) {
+      mutedRef.current = false
+      setMutedState(false)
+      if (audio.current) audio.current.muted = false
+    }
   }
 
   function toggleMute() {
@@ -243,7 +256,7 @@ export function usePageAudio(page: ReaderPage | undefined): PageAudioController 
   useEffect(() => {
     const currentResource = active.current
     if (!currentResource) return
-    const match = (page?.resources ?? []).find(resource => continuesAcrossPage(currentResource, resource))
+    const match = resourcesRef.current.find(resource => continuesAcrossPage(currentResource, resource))
     if (!match) {
       stop()
       return
@@ -251,7 +264,7 @@ export function usePageAudio(page: ReaderPage | undefined): PageAudioController 
     active.current = match
     setActiveResourceState(match)
     startAt.current = startOffset(match)
-  }, [page, stop])
+  }, [pageNumber, audioSignature, stop])
 
   useEffect(() => () => release(), [release])
 

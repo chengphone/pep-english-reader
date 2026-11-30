@@ -41,6 +41,16 @@ export function setTeacherMode(on: boolean) {
   emit()
 }
 
+if (typeof window !== 'undefined') {
+  // 教师模式存在 localStorage 里，另一个标签页开关后本页要同步；否则
+  // 这一页仍缓存着“已解锁”，编辑入口会和新标签页的状态不一致。
+  window.addEventListener('storage', event => {
+    if (event.key !== MODE_KEY && event.key !== null) return
+    modeCache = null
+    emit()
+  })
+}
+
 export function subscribeTeacherMode(listener: () => void) {
   listeners.add(listener)
   return () => listeners.delete(listener)

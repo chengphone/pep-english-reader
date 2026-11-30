@@ -44,6 +44,14 @@ export default function ReaderPageSurface({ source, imageSrc, page, size, fit, z
   const [rendered, setRendered] = useState('')
   const [error, setError] = useState('')
   const [drag, setDrag] = useState<{ start: [number, number]; end: [number, number] } | null>(null)
+  const drawPointerRef = useRef<number | null>(null)
+
+  // 退出编辑模式时丢弃未完成的草图，重新进入时不会看到上一次的预览框。
+  useEffect(() => {
+    if (editing) return
+    drawPointerRef.current = null
+    setDrag(null)
+  }, [editing])
 
   useEffect(() => {
     if (!source) {
@@ -135,16 +143,21 @@ export default function ReaderPageSurface({ source, imageSrc, page, size, fit, z
   // 统一以书页 paper 为坐标基准，既稳定又能避免热区绘制中途中断。
   function startDraw(event: ReactPointerEvent<HTMLDivElement>) {
     if (!editing || event.button !== 0) return
+    // 一根手指正在画框时，第二根手指或掌根的按下不能把起点挪走。
+    if (drawPointerRef.current !== null) return
+    drawPointerRef.current = event.pointerId
     const point = normalizedPoint(paperRef.current, event.clientX, event.clientY)
     try { event.currentTarget?.setPointerCapture(event.pointerId) } catch { /* 合成事件或已释放的指针 */ }
     setDrag({ start: point, end: point })
   }
   function moveDraw(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!drag) return
+    if (drawPointerRef.current !== event.pointerId) return
     const point = normalizedPoint(paperRef.current, event.clientX, event.clientY)
     setDrag(current => current ? { ...current, end: point } : current)
   }
   function endDraw(event: ReactPointerEvent<HTMLDivElement>) {
+    if (drawPointerRef.current !== event.pointerId) return
+    drawPointerRef.current = null
     if (!drag) return
     const end = normalizedPoint(paperRef.current, event.clientX, event.clientY)
     const rect: Rect = [
@@ -155,6 +168,11 @@ export default function ReaderPageSurface({ source, imageSrc, page, size, fit, z
     ]
     setDrag(null)
     if (rect[2] - rect[0] > 0.012 && rect[3] - rect[1] > 0.008) onCreateRect?.(rect)
+  }
+  function cancelDraw(event: ReactPointerEvent<HTMLDivElement>) {
+    if (drawPointerRef.current !== event.pointerId) return
+    drawPointerRef.current = null
+    setDrag(null)
   }
   const displayed = source ? rendered === `${page.page}:${dimensions.width}:${dimensions.height}` && pdfPage?.pageNumber === page.page : image?.src === imageSrc
   const preview = drag ? {
@@ -169,7 +187,7 @@ export default function ReaderPageSurface({ source, imageSrc, page, size, fit, z
       {source ? <canvas ref={canvasRef} aria-label={`PDF 第 ${page.page} 页`}/> : <img src={imageSrc} alt={`课本第 ${page.printedPage ?? page.page} 页`} fetchPriority="high" decoding="async" onLoad={event => { setImage({ src: imageSrc, ratio: event.currentTarget.naturalHeight / event.currentTarget.naturalWidth }); setError('') }} onError={() => setError('页面图片无法加载，请检查教材包。')}/>}
       {(!displayed || error) && <div className="reading-page-status" role="status">{error || '正在显示课本…'}</div>}
       {displayed && !error && page.items.map(item => item.rects.map(([left, top, right, bottom], index) => <button key={item.id + ':' + index} className={`reading-region ${selectedId === item.id ? 'selected' : ''}`} tabIndex={editing ? -1 : index === 0 ? 0 : -1} aria-label={`播放 ${item.text}`} style={{ left: `${left * 100}%`, top: `${top * 100}%`, width: `${(right - left) * 100}%`, height: `${(bottom - top) * 100}%` }} onClick={() => { if (!editing) onPlay(item) }}/>))}
-      {editing && <div className="hotspot-draw-layer" onPointerDown={startDraw} onPointerMove={moveDraw} onPointerUp={endDraw} onPointerCancel={() => setDrag(null)}>
+      {editing && <div className="hotspot-draw-layer" onPointerDown={startDraw} onPointerMove={moveDraw} onPointerUp={endDraw} onPointerCancel={cancelDraw}>
         {preview && <span className="hotspot-draw-preview" style={preview}/>}
       </div>}
     </div>

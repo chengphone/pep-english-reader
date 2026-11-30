@@ -10,7 +10,7 @@ import { LOCAL_BOOKS_ENABLED } from './features'
 import { BookCover, grades, termLabel } from './site/BookCover'
 import type { PictureCatalogEntry } from './pictureBooks'
 import { episodeLabel, pictureArt, readPictureProgress, type PictureProgress } from './pictureBooks'
-import { groupPictureSeries } from './pictureSeries'
+import { groupPictureSeries, pictureSeriesKey } from './pictureSeries'
 
 type SavedBook = { id: string; title: string; pages: number; lastPage: number }
 type RemoteShelfBook = RemoteBookEntry & { lastPage: number }
@@ -251,7 +251,7 @@ export default function Bookshelf({ books, remoteBooks, catalog, pendingCatalog 
   const allEntries = [...remoteEntries, ...localEntries, ...onlineEntries, ...pictureEntries]
   const continueRaw = pickContinue(allEntries, profile)
   const continueSeries = continueRaw?.kind === 'picture'
-    ? pictureSeriesCards.find(card => card.group.name === continueRaw.series)
+    ? pictureSeriesCards.find(card => card.group.key === pictureSeriesKey(continueRaw.series))
     : undefined
   const continueEntry = continueRaw && continueSeries
     ? {

@@ -106,6 +106,24 @@ test('study seconds can be attributed to the profile that was active when they a
   deliverStorageEvents()
 })
 
+test('a finished recording is credited to the profile that recorded it', () => {
+  firstTab.setActiveProfile('b')
+  deliverStorageEvents()
+  // 录音可能在保存完成前就切换了档案；识别分数必须写回录音所属档案。
+  firstTab.recordRecordingResult({
+    bookId: 'recording-book',
+    page: 2,
+    item: { id: 'r1', text: 'apple', translation: '苹果', order: 1, rects: [] },
+    score: 90,
+  }, 'a')
+  const persisted = JSON.parse(values.get(STORAGE_KEY))
+  assert.equal(persisted.words.a['recording-book:r1'].correct, 1)
+  assert.equal(persisted.days.a[Object.keys(persisted.days.a)[0]].correct, 1)
+  assert.deepEqual(persisted.words.b, {})
+  firstTab.setActiveProfile('a')
+  deliverStorageEvents()
+})
+
 test('corrupt last-chapter JSON is ignored while legacy plain text still reads', () => {
   // 合法 JSON 但不是章节记录：不能把原始 JSON 当章节名显示。
   values.set('pep:last-chapter:a:no-at', '{"label":"Unit 2"}')

@@ -21,6 +21,7 @@ import { useReadingFullscreen } from './useReadingFullscreen'
 import { useStudyTimer } from './useStudyTimer'
 import { bookmarksFor, dueForBook, recordLastChapter, recordPageVisit, recordRecordingResult, recordWordResult, setActiveProfile, toggleBookmark, useLearningState } from './learningStore'
 import type { QuizQuestion } from './learningCore'
+import type { RecordingSavedContext } from './RecordingPanel'
 import type { LocalBook, ReaderItem, ReaderResource } from './types'
 import type { ReaderPlaybackController } from './useReaderPlayback'
 import './Reader.css'
@@ -80,6 +81,9 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
   const hotspotPage = useRef<number | undefined>(undefined)
   const customHotspotSequence = useRef(0)
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState(''), [saving, setSaving] = useState(false), [saveError, setSaveError] = useState('')
+  // 翻译草稿属于打开弹窗时的句子；翻页或选中句被播放/外部导航改掉后，
+  // 不能继续把旧草稿保存到新词条上。
+  const [editTarget, setEditTarget] = useState<{ page: number; id: string } | null>(null)
   const learning = useLearningState()
   const page = book.manifest.pages[pageIndex], count = book.manifest.pages.length
   const pageResources = page?.resources ?? []
@@ -123,8 +127,10 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
   const swipeEnabled = Boolean(book.remote) && zoom <= 1 && !focusRect && !hotspotEditing && !editing && !video
 
   useStudyTimer(book.id, pageIndex, profile)
-  useEffect(() => { recordPageVisit(book.id, pageIndex) }, [book.id, pageIndex])
-  useEffect(() => { recordLastChapter(book.id, section ?? `第 ${pageNumber} 页`) }, [book.id, section, pageNumber])
+  // 两个记录函数按当前档案写入；切换档案后必须为新的档案补记当前页和章节，
+  // 否则 B 的“继续学习”会停留在切换前的位置，直到再翻一次页。
+  useEffect(() => { recordPageVisit(book.id, pageIndex) }, [book.id, pageIndex, profile])
+  useEffect(() => { recordLastChapter(book.id, section ?? `第 ${pageNumber} 页`) }, [book.id, section, pageNumber, profile])
   // 退出教师模式时立即收起管理入口和未保存的编辑，儿童端不会残留标注层。
   useEffect(() => {
     if (teacher) return
@@ -148,6 +154,8 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
   }, [])
   useEffect(() => {
     scroll.current?.scrollTo({ top: 0, left: 0 })
+    // 翻页也可能来自键盘或按钮；手势起点属于上一页，松开时不能再翻一页。
+    swipeOrigin.current = null
     setVideo(null)
     setHotspotEditing(false)
     setDraftItems([])
@@ -176,6 +184,14 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
     // 页码变化时结束热区编辑：继续保存会把上一页的草稿写进新页。
     if (hotspotEditing && hotspotPage.current !== page?.page) cancelHotspots()
   }, [page, hotspotEditing])
+  useEffect(() => {
+    if (!editing || !editTarget) return
+    if (pageIndex === editTarget.page && selected?.id === editTarget.id) return
+    // 目标句子已不在当前页：立即关闭编辑弹窗，避免在别的页面上显示空目标
+    // 或把草稿保存到后来选中的词条。
+    setEditing(false)
+    setEditTarget(null)
+  }, [editing, editTarget, pageIndex, selected?.id])
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       const target = event.target
@@ -267,16 +283,19 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
   }
   function finishPageSwipe(event: ReactPointerEvent<HTMLDivElement>) {
     const start = swipeOrigin.current
+    // 触屏笔记本可能同时有鼠标指针；其他指针的抬起不能清掉进行中的触屏手势。
+    if (!start || event.pointerId !== start.pointerId) return
     swipeOrigin.current = null
-    if (!start || !swipeEnabled || event.pointerId !== start.pointerId) return
+    if (!swipeEnabled) return
     const deltaX = event.clientX - start.x
     const deltaY = event.clientY - start.y
     if (Math.abs(deltaX) < 52 || Math.abs(deltaX) < Math.abs(deltaY) * 1.3 || Math.abs(deltaY) > 96) return
     if (deltaX > 0 && pageIndex > 0) onPage(pageIndex - 1)
     else if (deltaX < 0 && pageIndex < count - 1) onPage(pageIndex + 1)
   }
-  function cancelPageSwipe() {
-    swipeOrigin.current = null
+  function cancelPageSwipe(event: ReactPointerEvent<HTMLDivElement>) {
+    // 只结束被取消的那个指针，不能让另一根手指的取消丢掉当前手势。
+    if (swipeOrigin.current?.pointerId === event.pointerId) swipeOrigin.current = null
   }
   function toggleToc() {
     const next = !tocOpen
@@ -313,11 +332,18 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
   }
   async function save() {
     if (saving) return
+    // 弹窗打开后若页码或选中句已变化，旧草稿不再属于当前目标，直接关闭。
+    if (!editTarget || editTarget.page !== pageIndex || editTarget.id !== selected?.id) {
+      setEditing(false)
+      setEditTarget(null)
+      return
+    }
     setSaving(true)
     setSaveError('')
     try {
       await onSaveTranslation(draft)
       setEditing(false)
+      setEditTarget(null)
     } catch {
       setSaveError('保存失败，请重试。')
     } finally {
@@ -329,7 +355,12 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
       setTeacherModeOpen(true)
       return
     }
+    if (!selected) return
+    // 编辑弹窗打开期间不能让连读继续换选中句，否则草稿会落到别的词条。
+    pageAudio.stop()
+    playback.stop()
     setDraft(translation ?? '')
+    setEditTarget({ page: pageIndex, id: selected.id })
     setEditing(true)
     setSaveError('')
   }
@@ -421,15 +452,21 @@ export default function LocalReader({ book, pageIndex, imageSrc, selected, trans
   function exportAllItems() {
     const data: Record<string, ReaderItem[]> = {}
     for (const row of book.manifest.pages) {
-      if (row.items.length) data[row.page] = (row.page === page?.page && hotspotEditing ? draftItems : row.items).map(sanitizeAudioRange)
+      const editingThisPage = hotspotEditing && row.page === hotspotPage.current
+      // 正在编辑的空白页还没有已保存热区，未保存的草稿也要随“导出全书”带上，
+      // 否则刚画好的区域会被整个跳过。
+      const items = editingThisPage ? draftItems : row.items
+      if (items.length) data[row.page] = items.map(sanitizeAudioRange)
     }
     downloadJson(`${book.id}-items.json`, data)
   }
   function quizResult(item: ReaderItem, kind: QuizQuestion['kind'], correct: boolean) {
     recordWordResult({ bookId: book.id, page: pageIndex, item, kind, correct })
   }
-  function recordingSaved(item: ReaderItem, score?: number) {
-    recordRecordingResult({ bookId: book.id, page: pageIndex, item, score })
+  function recordingSaved(item: ReaderItem, score: number | undefined, context: RecordingSavedContext) {
+    // 录音保存是异步的，期间可能切换学习档案或翻页；学习结果必须记在
+    // 开始录音时的档案和页码上，不能落到保存完成时的当前值。
+    recordRecordingResult({ bookId: book.id, page: context.page, item, score }, context.profile)
   }
   function beforeRecord() {
     pageAudio.stop()
