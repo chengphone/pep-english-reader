@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, ChevronDown, Filter, Play, Search, Sparkles, X } 
 import type { PictureCatalogEntry, PictureLevel } from '../pictureBooks'
 import { latestPictureProgress, pictureArt, pictureProgressPosition, readPictureProgress } from '../pictureBooks'
 import { arcForEntry, groupPictureEntries } from '../pictureArcs'
+import { matchesAllTerms } from './searchMatch'
 import { useLearningState } from '../reader/learningStore'
 import './SitePages.css'
 
@@ -53,8 +54,7 @@ export default function PictureLibrary({
     if (theme !== '全部' && !(entry.themes ?? []).includes(theme)) return false
     if (needle) {
       const arc = arcForEntry(entry)
-      const haystack = `${entry.title} ${entry.series} ${entry.levelLabel} ${(entry.themes ?? []).join(' ')} 第${entry.episode ?? ''}集 ${arc?.volume ?? ''} ${arc?.title ?? ''} ${arc?.description ?? ''}`.toLowerCase()
-      if (!haystack.includes(needle)) return false
+      if (!matchesAllTerms(needle, [entry.title, entry.series, entry.levelLabel, (entry.themes ?? []).join(' '), `第${entry.episode ?? ''}集`, arc?.volume, arc?.title, arc?.description])) return false
     }
     return true
   }), [entries, level, theme, needle])

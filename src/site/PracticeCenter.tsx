@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { ArrowRight, BookOpen, ClipboardCheck, Headphones, Pencil, Search, Sparkles, X } from 'lucide-react'
 import type { PictureCatalogEntry } from '../pictureBooks'
 import { pictureArt } from '../pictureBooks'
+import { matchesAllTerms } from './searchMatch'
 import './SitePages.css'
 
 export default function PracticeCenter({
@@ -25,7 +26,7 @@ export default function PracticeCenter({
   const needle = query.trim().toLowerCase()
   const quizBooks = useMemo(() => pictureBooks
     .filter(entry => (entry.vocabulary ?? 0) > 1)
-    .filter(entry => !needle || `${entry.title} ${entry.series} 第${entry.episode}集`.toLowerCase().includes(needle))
+    .filter(entry => !needle || matchesAllTerms(needle, [entry.title, entry.series, `第${entry.episode}集`]))
     .sort((left, right) => (left.episode ?? 0) - (right.episode ?? 0) || left.title.localeCompare(right.title)), [needle, pictureBooks])
   const comprehensionBooks = pictureBooks.filter(entry => (entry.quiz ?? 0) > 0)
   const firstPicture = pictureBooks[0]
