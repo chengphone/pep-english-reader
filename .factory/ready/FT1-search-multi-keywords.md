@@ -56,3 +56,11 @@ round: 1
 测试：`npm test` 123 通过 0 失败（基线 115 + 新增 8）。`tsc -b` 退出码 0。
 
 未检查：**没有在浏览器里打开过界面**，搜索面板的视觉效果没有验证。真实绘本目录由 PDF 在构建时生成、不在仓库里，所以只用合成条目验证了匹配逻辑；对 20k/40k 随机用例确认了新匹配器不会丢老结果、单词查询与旧行为逐位一致。
+
+## factory · review · 2026-11-30 20:24
+
+head: e0e1a2d6a74095ac4d29e0127ba4db7a061991b1
+verdict: pass
+notes:
+- [P2] tools/test-search-match.mjs:6: `textbook` fixture 把可搜索的 token 全塞进一个字段，多词断言在单个字段内就能满足，所以「按字段分别匹配」（`values.some(v => terms.every(t => v.includes(t)))`）这种错误实现也能 8/8 通过——而这恰好会重现原始 bug（`三年级` 在标题、`冒险` 在 themes）。建议加一条词分散在不同字段的用例。
+- [P3] src/site/TextbooksPage.tsx:49-50: 课本中心自己的搜索框语义相同，仍是连续 `includes(needle)`，多关键词在顶部面板可用、在这里不可用。处在本次条目的范围边界之外，仅作记录。
