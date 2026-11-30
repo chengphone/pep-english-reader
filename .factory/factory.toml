@@ -1,0 +1,43 @@
+# .factory/factory.toml: how the factory works on this repository.
+# Read at the start of every run. Edit here, on factory_board.
+
+# The branch builds start from, and a ship run merges into.
+base = "main"
+
+# Names whose "## name · time" sections count as yours.
+owners = ["chengphone"]
+
+# What must pass: after each build, in each review, and on base before
+# a ship run pushes it.
+test = "npm test"
+
+# Run after changes that need generated files or catalogs updated.
+after_change = []
+
+# Read before building or reviewing.
+read = ["README.md", "docs/ONLINE_BOOK.md"]
+
+# Paths the factory must never change.
+never = [".github/workflows/", ".factory/factory.toml", "public/"]
+
+# Added to the coder's rules for this repository.
+rules = [
+  "教材 PDF、页面图片和音频版权受限：只在仓库外生成，绝不提交进 git。",
+  "界面文案用简体中文，和现有文案风格一致。",
+  "改动前先跑 npm test，确认基线是 115 个测试全过。",
+]
+
+# How many builds an item gets before a P0/P1 review waits for you.
+max_rounds = 2
+
+# What a ship does with the items it takes, in this order.
+ship = ["merge", "tag", "push"]
+
+# Capital letters before item numbers.
+prefix = "FT"
+
+# The clock for section times and the board page.
+timezone = "Asia/Shanghai"
+
+# How you see the board besides the item files: web, text or off.
+board = "text"
