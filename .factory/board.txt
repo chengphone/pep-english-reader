@@ -1,0 +1,23 @@
+pep-english-reader - factory board
+==================================
+1 at your gates | 0 with the agent | 0 done
+Drawn Nov 30, 20:25 | https://github.com/chengphone/pep-english-reader
+
+BACKLOG (0)                                 never built
+    Nothing here
+
+NEW (0)                                     avg stay 7m
+    Nothing here
+
+REVIEW (0)                                  avg stay 34m
+    Nothing here
+
+READY (1) [!]
+  * FT1     1m  搜索支持多关键词（以空格分隔，全部命中才显示）
+                > Check, then ship
+
+DONE (0)
+    Nothing here
+
+* waits for you. [!] a stage that holds one.
+Each item's thread is its file in .factory/<folder>/.
