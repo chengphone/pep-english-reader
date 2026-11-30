@@ -7,6 +7,7 @@ import type { ProfileId } from '../reader/learningCore'
 import type { OnlineBook } from '../reader/types'
 import type { PictureCatalogEntry } from '../pictureBooks'
 import { BookCover, grades, onlineLabel, termLabel } from './BookCover'
+import { matchesAllTerms } from './searchMatch'
 
 export type SiteSection = 'home' | 'textbooks' | 'library' | 'practice'
 export type SearchTextbook = {
@@ -26,10 +27,6 @@ const NAV: { key: SiteSection; label: string; icon: ReactNode }[] = [
   { key: 'library', label: '绘本馆', icon: <Images size={18}/> },
   { key: 'practice', label: '练习', icon: <ClipboardCheck size={18}/> },
 ]
-
-function matches(needle: string, values: (string | undefined)[]) {
-  return values.filter(Boolean).join(' ').toLowerCase().includes(needle)
-}
 
 export default function SiteHeader({
   current,
@@ -57,11 +54,11 @@ export default function SiteHeader({
 
   const textbookResults = useMemo(() => {
     if (!needle) return []
-    return textbooks.filter(item => matches(needle, [item.title, item.subtitle, item.keywords])).slice(0, 6)
+    return textbooks.filter(item => matchesAllTerms(needle, [item.title, item.subtitle, item.keywords])).slice(0, 6)
   }, [needle, textbooks])
   const pictureResults = useMemo(() => {
     if (!needle) return []
-    return pictures.filter(item => matches(needle, [item.title, item.series, item.levelLabel, ...(item.themes ?? []), item.episode ? `第${item.episode}集` : ''])).slice(0, 8)
+    return pictures.filter(item => matchesAllTerms(needle, [item.title, item.series, item.levelLabel, ...(item.themes ?? []), item.episode ? `第${item.episode}集` : ''])).slice(0, 8)
   }, [needle, pictures])
 
   useEffect(() => {
